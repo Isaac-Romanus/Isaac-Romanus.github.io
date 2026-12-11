@@ -10,3 +10,9 @@ tmp/
 
 # Python venv
 .venv/
+
+# Next.js app
+apps/web/node_modules/
+apps/web/.next/
+apps/web/data/
+apps/web/*.tsbuildinfo

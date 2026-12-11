@@ -1,5 +1,7 @@
 # Pathology Notebook
 
+A logged-in Next.js app is prepared in `apps/web`. See `apps/web/README.md` for local run and the later `.se` cutover. The domain placeholder is `chosen-name.se`. This repository change does not deploy the app, register a domain, or change the GitHub Pages site.
+
 A modern, pastel, text-first study notebook for pathology residents, built with
 [Jekyll](https://jekyllrb.com/) and served via GitHub Pages. Notes are organized by
 subspecialty ("fields"), each disease is a structured Markdown entry, and histology
