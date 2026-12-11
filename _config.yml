@@ -68,3 +68,6 @@ exclude:
   - Rakefile
   - node_modules
   - .github
+  - apps
+  - Dockerfile
+  - fly.toml

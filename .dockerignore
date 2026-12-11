@@ -1,0 +1,7 @@
+.git
+_site
+.jekyll-cache
+apps/web/node_modules
+apps/web/.next
+apps/web/data
+node_modules
