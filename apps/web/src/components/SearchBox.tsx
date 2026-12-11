@@ -14,6 +14,39 @@ type Doc = {
   body: string;
 };
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function highlightMatch(text: string, query: string) {
+  const terms = query.trim().split(/\s+/).filter(Boolean).map(escapeRegExp);
+  if (!terms.length || !text) return text;
+  const pattern = new RegExp(`(${terms.join("|")})`, "ig");
+  const parts = text.split(pattern);
+  return parts.map((part, index) =>
+    terms.some((term) => new RegExp(`^${term}$`, "i").test(part)) ? <mark key={index}>{part}</mark> : part,
+  );
+}
+
+function snippet(doc: Doc, query: string): string {
+  const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const sources = [doc.summary, doc.synonyms, doc.facts, doc.body].filter(Boolean);
+  let source = "";
+  let at = -1;
+  for (const candidate of sources) {
+    const lower = candidate.toLowerCase();
+    const found = terms.map((term) => lower.indexOf(term)).find((index) => index >= 0);
+    if (found !== undefined) {
+      source = candidate;
+      at = found;
+      break;
+    }
+  }
+  if (at < 0) return "";
+  const start = Math.max(0, at - 24);
+  return `${start > 0 ? "…" : ""}${source.slice(start, start + 90).trim()}${start + 90 < source.length ? "…" : ""}`;
+}
+
 export function SearchBox({ field }: { field?: string }) {
   const [docs, setDocs] = useState<Doc[] | null>(null);
   const [query, setQuery] = useState("");
@@ -96,8 +129,9 @@ export function SearchBox({ field }: { field?: string }) {
           {results.length === 0 && <p className="muted small" style={{ padding: 10 }}>No matches.</p>}
           {results.map((doc, index) => (
             <a key={doc.url} href={doc.url} role="option" aria-selected={index === active} className={index === active ? "is-active" : ""}>
-              <strong>{doc.title}</strong>
-              <div className="muted small">{doc.field}</div>
+              <strong>{highlightMatch(doc.title, query)}</strong>
+              <div className="muted small">{highlightMatch(doc.field, query)}</div>
+              {snippet(doc, query) ? <div className="search-snippet">{highlightMatch(snippet(doc, query), query)}</div> : null}
             </a>
           ))}
         </div>

@@ -29,7 +29,7 @@ export function LoginForm() {
           return;
         }
         const next = new URLSearchParams(window.location.search).get("next") || "/";
-        window.location.href = next.startsWith("/") && !next.startsWith("//") ? next : "/";
+        window.location.href = next.startsWith("/") && !next.startsWith("//") && !next.includes("\\") ? next : "/";
       }}
     >
       <h1>Sign in</h1>

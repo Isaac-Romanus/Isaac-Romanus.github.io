@@ -26,7 +26,9 @@ ENV CONTENT_ROOT=/app
 ENV DATABASE_PATH=/data/notebook.sqlite
 ENV PORT=3000
 ENV HOSTNAME=0.0.0.0
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/* \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates util-linux && rm -rf /var/lib/apt/lists/* \
+  && groupadd --system --gid 1001 appuser \
+  && useradd --system --uid 1001 --gid appuser --home-dir /app --shell /usr/sbin/nologin appuser \
   && mkdir -p /data
 COPY --from=build /src/apps/web/.next/standalone ./
 COPY --from=build /src/apps/web/.next/static ./.next/static
@@ -42,5 +44,8 @@ COPY --from=build /src/apps/web/tsconfig.json /app/apps/web/tsconfig.json
 COPY --from=build /src/apps/web/scripts /app/apps/web/scripts
 COPY --from=build /src/apps/web/src /app/apps/web/src
 COPY --from=build /src/apps/web/node_modules /app/apps/web/node_modules
+COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN chmod 755 /usr/local/bin/docker-entrypoint.sh /app/apps/web/scripts/backup-daily.sh
 EXPOSE 3000
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 CMD ["node", "server.js"]

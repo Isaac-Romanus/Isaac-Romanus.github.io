@@ -3,6 +3,8 @@ import { getDb } from "@/db/client";
 import { hashPassword, passwordMeetsPolicy, verifyPassword } from "@/lib/password";
 import { hashToken, newId, normalizeRecoveryCode, randomToken, recoveryCode } from "@/lib/ids";
 import { allowLoginAttempt } from "@/lib/rate-limit";
+import { writeRecoveryCode } from "@/lib/recovery-file";
+import { hashPassword as hashForDummy } from "@/lib/password";
 
 export const SESSION_COOKIE = "pn_session";
 export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -61,8 +63,8 @@ export async function ensureOwner(db?: Database.Database): Promise<{ created: bo
     )
     .run(id, username, passwordHash, Date.now());
   const code = issueRecovery(database, id);
-  // Printed once for the operator. The password itself is never logged.
-  console.log(`Owner account created. Recovery code (shown once): ${code}`);
+  const file = writeRecoveryCode(code);
+  console.log(`Owner account created. Recovery code written once to ${file}`);
   return { created: true, recoveryCode: code };
 }
 
@@ -151,10 +153,7 @@ export async function login(
         .run(failed >= LOCK_AFTER ? 0 : failed, lockedUntil, user.id);
     } else {
       // Keep timing closer to a real verification without revealing account existence.
-      await verifyPassword(
-        "$argon2id$v=19$m=19456,t=2,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-        password,
-      );
+      await verifyPassword(await dummyPasswordHash(), password);
     }
     return { ok: false, error: LOGIN_ERROR, status: 401 };
   }
@@ -241,8 +240,15 @@ export function sessionCookieOptions(secure: boolean) {
   };
 }
 
+let dummyHashPromise: Promise<string> | null = null;
+
+function dummyPasswordHash(): Promise<string> {
+  if (!dummyHashPromise) dummyHashPromise = hashForDummy("unused-password-for-timing");
+  return dummyHashPromise;
+}
+
 export function cookieShouldBeSecure(request: Request): boolean {
-  if (process.env.COOKIE_SECURE === "false") return false;
+  if (process.env.COOKIE_SECURE === "false" && process.env.NODE_ENV !== "production") return false;
   if (process.env.NODE_ENV !== "production") {
     const proto = request.headers.get("x-forwarded-proto");
     return proto === "https";

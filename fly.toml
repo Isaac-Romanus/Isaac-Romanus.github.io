@@ -39,6 +39,12 @@ primary_region = "arn"
   cpu_kind = "shared"
   cpus = 1
 
-# Run a single machine. SQLite has one writer; do not scale above one machine
-# against this volume.
-# fly scale count 1
+# Pin this app to one machine. SQLite has one writer, and a second machine
+# would not share this volume safely.
+# Do not deploy from this change. When the app is launched later, keep:
+#   fly scale count 1 --max-per-region 1
+# Scaling above one machine is unsupported.
+[http_service.concurrency]
+  type = "requests"
+  soft_limit = 20
+  hard_limit = 40

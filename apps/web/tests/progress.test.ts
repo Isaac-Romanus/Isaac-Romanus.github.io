@@ -3,7 +3,12 @@ import { getDb } from "../src/db/client";
 import { createUser, createSession, sessionUser } from "../src/lib/auth";
 import { importQuestions } from "../src/lib/import-questions";
 import { dashboard, startQuizSession, stillWrong, submitPractice, toggleBookmark } from "../src/lib/quiz";
-import { importProfileBackup } from "../src/lib/progress-import";
+import { exportProgress, importProfileBackup } from "../src/lib/progress-import";
+import { endQuizSession, finishExam, getQuizSession, startQuizSession as startSession, submitExamAnswer } from "../src/lib/quiz";
+import { saveCustomQuestion } from "../src/lib/custom-questions";
+import { formatExamTime } from "../src/lib/exam-time";
+import { clientKey } from "../src/lib/client-key";
+import { acceptedImageMime } from "../src/lib/image-bytes";
 import { withDatabase } from "./helpers";
 
 function correctKey(questionId: string): string {
@@ -101,6 +106,164 @@ describe("progress and incorrect review", () => {
       expect(stillWrong(user.id).some((row) => row.questionId === "po-br-0001")).toBe(false);
       const unknown = getDb().prepare("SELECT COUNT(*) AS n FROM attempts WHERE question_id = ?").get("missing-question") as { n: number };
       expect(unknown.n).toBe(0);
+      const stored = getDb().prepare("SELECT correct, selected_key FROM attempts WHERE user_id = ? AND question_id = ?").get(user.id, "po-1623579") as {
+        correct: number;
+        selected_key: string;
+      };
+      const expected = stored.selected_key === correctKey("po-1623579") ? 1 : 0;
+      expect(stored.correct).toBe(expected);
     });
+  });
+
+  it("starts a new review after ending a session and keeps current still-wrong questions", async () => {
+    await withDatabase(async () => {
+      importQuestions();
+      const user = await createUser("isaac", "owner-password-1", "owner");
+      const practice = startQuizSession(user.id, { mode: "practice", sid: 6, qid: "po-1623579" });
+      submitPractice(user.id, practice!.id, "po-1623579", wrongKey("po-1623579"));
+      const otherWrong = startQuizSession(user.id, { mode: "practice", sid: 6, qid: "po-2219293" });
+      submitPractice(user.id, otherWrong!.id, "po-2219293", wrongKey("po-2219293"));
+
+      const review = startQuizSession(user.id, { mode: "review", sid: 6 });
+      expect(review!.questions.some((question) => question.id === "po-1623579")).toBe(true);
+      const resumed = getQuizSession(user.id, review!.id);
+      expect(resumed?.finished).toBe(false);
+      expect(resumed?.id).toBe(review!.id);
+
+      submitPractice(user.id, review!.id, "po-1623579", correctKey("po-1623579"));
+      expect(endQuizSession(user.id, review!.id).ok).toBe(true);
+      expect(getQuizSession(user.id, review!.id)?.finished).toBe(true);
+
+      const again = startQuizSession(user.id, { mode: "review", sid: 6 });
+      expect(again!.id).not.toBe(review!.id);
+      expect(again!.questions.some((question) => question.id === "po-1623579")).toBe(false);
+      expect(again!.questions.some((question) => question.id === "po-2219293")).toBe(true);
+    });
+  });
+
+  it("keeps another user's custom question when the same id is imported", async () => {
+    await withDatabase(async () => {
+      importQuestions();
+      const owner = await createUser("isaac", "owner-password-1", "owner");
+      const member = await createUser("member", "owner-password-1", "member");
+      const saved = saveCustomQuestion(owner.id, {
+        stem: "Owner stem",
+        sid: 6,
+        options: [
+          { key: "A", text: "Owner A", correct: true, explanation: "Owner explanation" },
+          { key: "B", text: "Owner B", correct: false },
+        ],
+      });
+      const backup = {
+        version: 1,
+        profiles: [{ id: "p1", name: "Member" }],
+        attempts: [],
+        bookmarks: [],
+        leitner: [],
+        examSessions: [],
+        customQuestions: [
+          {
+            id: saved.id,
+            stem: "Member stem",
+            po_subspecialty_id: 6,
+            options: [
+              { key: "A", text: "Member A", correct: false },
+              { key: "B", text: "Member B", correct: true },
+            ],
+          },
+        ],
+      };
+      const imported = importProfileBackup(member.id, JSON.stringify(backup), "p1", false);
+      expect(imported.ok).toBe(true);
+      const ownerRow = getDb().prepare("SELECT stem FROM custom_questions WHERE user_id = ? AND id = ?").get(owner.id, saved.id) as { stem: string };
+      const memberRow = getDb().prepare("SELECT stem FROM custom_questions WHERE user_id = ? AND id = ?").get(member.id, saved.id) as { stem: string };
+      expect(ownerRow.stem).toBe("Owner stem");
+      expect(memberRow.stem).toBe("Member stem");
+      const ownerOption = getDb()
+        .prepare("SELECT text FROM custom_options WHERE user_id = ? AND question_id = ? AND option_key = ?")
+        .get(owner.id, saved.id, "A") as { text: string };
+      expect(ownerOption.text).toBe("Owner A");
+    });
+  });
+
+  it("exports progress that can be imported again", async () => {
+    await withDatabase(async () => {
+      importQuestions();
+      const user = await createUser("isaac", "owner-password-1", "owner");
+      const session = startQuizSession(user.id, { mode: "practice", sid: 6, qid: "po-1623579" });
+      submitPractice(user.id, session!.id, "po-1623579", wrongKey("po-1623579"));
+      toggleBookmark(user.id, "po-1623579");
+      saveCustomQuestion(user.id, {
+        stem: "Exported stem",
+        sid: 6,
+        options: [
+          { key: "A", text: "Yes", correct: true },
+          { key: "B", text: "No", correct: false },
+        ],
+      });
+      const exported = exportProgress(user.id);
+      const other = await createUser("member", "owner-password-1", "member");
+      const imported = importProfileBackup(other.id, JSON.stringify(exported), "account", false);
+      expect(imported.ok).toBe(true);
+      expect(stillWrong(other.id).some((row) => row.questionId === "po-1623579")).toBe(true);
+      const custom = getDb().prepare("SELECT stem FROM custom_questions WHERE user_id = ?").get(other.id) as { stem: string };
+      expect(custom.stem).toBe("Exported stem");
+    });
+  });
+
+  it("records a practice answer once and finishes an exam once", async () => {
+    await withDatabase(async () => {
+      importQuestions();
+      const user = await createUser("isaac", "owner-password-1", "owner");
+      const session = startQuizSession(user.id, { mode: "practice", sid: 6, qid: "po-1623579" });
+      submitPractice(user.id, session!.id, "po-1623579", correctKey("po-1623579"));
+      const again = submitPractice(user.id, session!.id, "po-1623579", wrongKey("po-1623579"));
+      expect(again.ok).toBe(false);
+      const attempts = getDb().prepare("SELECT COUNT(*) AS n FROM attempts WHERE user_id = ?").get(user.id) as { n: number };
+      expect(attempts.n).toBe(1);
+
+      const exam = startSession(user.id, { mode: "exam", sid: 3, count: 2 });
+      const first = exam!.questions[0];
+      submitExamAnswer(user.id, exam!.id, first.id, correctKey(first.id));
+      expect(finishExam(user.id, exam!.id).ok).toBe(true);
+      expect(finishExam(user.id, exam!.id).ok).toBe(true);
+      const examAttempts = getDb().prepare("SELECT COUNT(*) AS n FROM attempts WHERE user_id = ? AND mode = 'exam'").get(user.id) as { n: number };
+      expect(examAttempts.n).toBe(exam!.questions.length);
+    });
+  });
+
+  it("uses the later attempt when timestamps are equal", async () => {
+    await withDatabase(async () => {
+      importQuestions();
+      const user = await createUser("isaac", "owner-password-1", "owner");
+      const now = Date.now();
+      getDb()
+        .prepare("INSERT INTO attempts (id, user_id, question_id, selected_key, correct, mode, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+        .run("a1", user.id, "po-1623579", wrongKey("po-1623579"), 0, "practice", now);
+      getDb()
+        .prepare("INSERT INTO attempts (id, user_id, question_id, selected_key, correct, mode, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+        .run("a2", user.id, "po-1623579", correctKey("po-1623579"), 1, "practice", now);
+      expect(stillWrong(user.id).some((row) => row.questionId === "po-1623579")).toBe(false);
+    });
+  });
+
+  it("formats a full minute without showing 60 seconds", async () => {
+    expect(formatExamTime(60000)).toBe("1:00");
+    expect(formatExamTime(59000)).toBe("0:59");
+    expect(formatExamTime(1000)).toBe("0:01");
+  });
+
+  it("does not use the first forwarded address as the client key", async () => {
+    const headers = new Headers({ "x-forwarded-for": "203.0.113.9, 198.51.100.4" });
+    expect(clientKey(headers)).toBe("198.51.100.4");
+    const fly = new Headers({ "fly-client-ip": "192.0.2.8", "x-forwarded-for": "203.0.113.9" });
+    expect(clientKey(fly)).toBe("192.0.2.8");
+  });
+
+  it("rejects an image whose declared type does not match its bytes", async () => {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0]);
+    expect(acceptedImageMime(png, "image/png")).toBe("image/png");
+    expect(acceptedImageMime(png, "image/jpeg")).toBeNull();
+    expect(acceptedImageMime(Buffer.from("not-an-image"), "image/png")).toBeNull();
   });
 });

@@ -117,8 +117,10 @@ export const quizSessions = sqliteTable("quiz_sessions", {
   updatedAt: integer("updated_at").notNull(),
 });
 
-export const customQuestions = sqliteTable("custom_questions", {
-  id: text("id").primaryKey(),
+export const customQuestions = sqliteTable(
+  "custom_questions",
+  {
+  id: text("id").notNull(),
   userId: text("user_id").notNull(),
   source: text("source"),
   sourceUrl: text("source_url"),
@@ -132,11 +134,14 @@ export const customQuestions = sqliteTable("custom_questions", {
   explanationStatus: text("explanation_status"),
   topicUrl: text("topic_url"),
   createdAt: integer("created_at").notNull(),
-});
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.id] })],
+);
 
 export const customOptions = sqliteTable(
   "custom_options",
   {
+    userId: text("user_id").notNull(),
     questionId: text("question_id").notNull(),
     optionKey: text("option_key").notNull(),
     text: text("text").notNull(),
@@ -144,7 +149,7 @@ export const customOptions = sqliteTable(
     explanation: text("explanation"),
     position: integer("position").notNull(),
   },
-  (table) => [primaryKey({ columns: [table.questionId, table.optionKey] })],
+  (table) => [primaryKey({ columns: [table.userId, table.questionId, table.optionKey] })],
 );
 
 export const customImages = sqliteTable("custom_images", {

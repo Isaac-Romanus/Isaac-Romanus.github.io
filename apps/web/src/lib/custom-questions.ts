@@ -3,14 +3,7 @@ import path from "node:path";
 import { getDb } from "@/db/client";
 import { newId } from "@/lib/ids";
 import { uploadDir } from "@/lib/paths";
-
-const ALLOWED = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
-const EXT: Record<string, string> = {
-  "image/jpeg": ".jpg",
-  "image/png": ".png",
-  "image/webp": ".webp",
-  "image/gif": ".gif",
-};
+import { acceptedImageMime, detectImageMime, IMAGE_EXT } from "@/lib/image-bytes";
 
 export type CustomInput = {
   stem: string;
@@ -58,8 +51,8 @@ export function saveCustomQuestion(userId: string, input: CustomInput): { id: st
   );
   options.forEach((option, index) => {
     db.prepare(
-      "INSERT INTO custom_options (question_id, option_key, text, is_correct, explanation, position) VALUES (?, ?, ?, ?, ?, ?)",
-    ).run(id, option.key, option.text, option.correct ? 1 : 0, option.explanation || "", index);
+      "INSERT INTO custom_options (user_id, question_id, option_key, text, is_correct, explanation, position) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    ).run(userId, id, option.key, option.text, option.correct ? 1 : 0, option.explanation || "", index);
   });
   return { id };
 }
@@ -72,7 +65,8 @@ export function storeCustomImage(
   alt: string,
   caption: string,
 ): { id: string; src: string } {
-  if (!ALLOWED.has(mime)) throw new Error("Images must be JPEG, PNG, WebP, or GIF.");
+  const detected = acceptedImageMime(bytes, mime);
+  if (!detected) throw new Error("Images must be JPEG, PNG, WebP, or GIF.");
   if (bytes.length > 2 * 1024 * 1024) throw new Error("Each image must be 2 MB or smaller.");
   const db = getDb();
   const owned = db.prepare("SELECT id, images_json FROM custom_questions WHERE id = ? AND user_id = ?").get(questionId, userId) as
@@ -88,7 +82,7 @@ export function storeCustomImage(
   const id = newId();
   const dir = path.join(uploadDir(), userId);
   fs.mkdirSync(dir, { recursive: true });
-  const filePath = path.join(dir, `${id}${EXT[mime]}`);
+  const filePath = path.join(dir, `${id}${IMAGE_EXT[detected]}`);
   fs.writeFileSync(filePath, bytes);
   db.prepare(
     "INSERT INTO custom_images (id, user_id, question_id, file_path, alt, caption) VALUES (?, ?, ?, ?, ?, ?)",
@@ -109,8 +103,7 @@ export function readCustomImage(userId: string, imageId: string): { bytes: Buffe
     .prepare("SELECT file_path FROM custom_images WHERE id = ? AND user_id = ?")
     .get(imageId, userId) as { file_path: string } | undefined;
   if (!row || !fs.existsSync(row.file_path)) return null;
-  const ext = path.extname(row.file_path).toLowerCase();
-  const mime =
-    ext === ".png" ? "image/png" : ext === ".webp" ? "image/webp" : ext === ".gif" ? "image/gif" : "image/jpeg";
-  return { bytes: fs.readFileSync(row.file_path), mime };
+  const bytes = fs.readFileSync(row.file_path);
+  const mime = detectImageMime(bytes) || "application/octet-stream";
+  return { bytes, mime };
 }

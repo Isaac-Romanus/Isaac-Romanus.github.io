@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { cookieShouldBeSecure, ensureOwner, login, SESSION_COOKIE, sessionCookieOptions } from "@/lib/auth";
 import { assertSameOrigin } from "@/lib/origin";
 import { getDb } from "@/db/client";
+import { clientKey } from "@/lib/client-key";
 
 export const dynamic = "force-dynamic";
 
@@ -16,8 +17,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "The notebook database is unavailable." }, { status: 503 });
   }
   const body = (await request.json().catch(() => null)) as { username?: string; password?: string } | null;
-  const ip = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "local";
-  const result = await login(body?.username || "", body?.password || "", ip);
+  const result = await login(body?.username || "", body?.password || "", clientKey(request.headers));
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: result.status });
   }

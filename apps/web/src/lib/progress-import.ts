@@ -4,15 +4,10 @@ import type Database from "better-sqlite3";
 import { getDb } from "@/db/client";
 import { newId } from "@/lib/ids";
 import { uploadDir } from "@/lib/paths";
+import { acceptedImageMime, detectImageMime, IMAGE_EXT } from "@/lib/image-bytes";
 
 const MAX_BYTES = 8 * 1024 * 1024;
-const ALLOWED_IMAGE = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
-const EXT: Record<string, string> = {
-  "image/jpeg": ".jpg",
-  "image/png": ".png",
-  "image/webp": ".webp",
-  "image/gif": ".gif",
-};
+const EXPORT_PROFILE_ID = "account";
 
 type Backup = {
   version?: number;
@@ -79,11 +74,65 @@ function knownQuestion(db: Database.Database, userId: string, questionId: string
 function decodeDataUrl(src: string): { mime: string; bytes: Buffer } | null {
   const match = /^data:([^;]+);base64,(.+)$/i.exec(src);
   if (!match) return null;
-  const mime = match[1].toLowerCase();
-  if (!ALLOWED_IMAGE.has(mime)) return null;
+  const declared = match[1].toLowerCase();
   const bytes = Buffer.from(match[2], "base64");
   if (bytes.length > 2 * 1024 * 1024) return null;
+  const mime = acceptedImageMime(bytes, declared);
+  if (!mime) return null;
   return { mime, bytes };
+}
+
+function gradedCorrect(
+  db: Database.Database,
+  userId: string,
+  questionId: string,
+  selectedKey: string | null | undefined,
+): number {
+  const imported = db
+    .prepare("SELECT option_key FROM question_options WHERE question_id = ? AND is_correct = 1")
+    .get(questionId) as { option_key: string } | undefined;
+  const custom = imported
+    ? undefined
+    : (db
+        .prepare(
+          "SELECT option_key FROM custom_options WHERE user_id = ? AND question_id = ? AND is_correct = 1",
+        )
+        .get(userId, questionId) as { option_key: string } | undefined);
+  const correctKey = imported?.option_key || custom?.option_key;
+  return selectedKey && correctKey && selectedKey === correctKey ? 1 : 0;
+}
+
+function exportCustomImages(
+  database: Database.Database,
+  userId: string,
+  questionId: string,
+  imagesJson: string,
+): Array<{ src: string; alt: string; caption: string }> {
+  let images: Array<{ src?: string; alt?: string; caption?: string }> = [];
+  try {
+    images = JSON.parse(imagesJson) as Array<{ src?: string; alt?: string; caption?: string }>;
+  } catch {
+    images = [];
+  }
+  return images.map((image) => {
+    const src = image.src || "";
+    const match = /^\/api\/custom-images\/([^/]+)\/?$/.exec(src);
+    if (!match) return { src, alt: image.alt || "", caption: image.caption || "" };
+    const row = database
+      .prepare("SELECT file_path FROM custom_images WHERE id = ? AND user_id = ? AND question_id = ?")
+      .get(match[1], userId, questionId) as { file_path: string } | undefined;
+    if (!row || !fs.existsSync(row.file_path)) {
+      return { src, alt: image.alt || "", caption: image.caption || "" };
+    }
+    const bytes = fs.readFileSync(row.file_path);
+    const mime = detectImageMime(bytes);
+    if (!mime) return { src, alt: image.alt || "", caption: image.caption || "" };
+    return {
+      src: `data:${mime};base64,${bytes.toString("base64")}`,
+      alt: image.alt || "",
+      caption: image.caption || "",
+    };
+  });
 }
 
 export function importProfileBackup(
@@ -101,7 +150,16 @@ export function importProfileBackup(
   }
   const database = db || getDb();
   const existing = (
-    database.prepare("SELECT COUNT(*) AS n FROM attempts WHERE user_id = ?").get(userId) as { n: number }
+    database
+      .prepare(
+        `SELECT
+          (SELECT COUNT(*) FROM attempts WHERE user_id = ?) +
+          (SELECT COUNT(*) FROM bookmarks WHERE user_id = ?) +
+          (SELECT COUNT(*) FROM leitner WHERE user_id = ?) +
+          (SELECT COUNT(*) FROM exam_sessions WHERE user_id = ?) +
+          (SELECT COUNT(*) FROM custom_questions WHERE user_id = ?) AS n`,
+      )
+      .get(userId, userId, userId, userId, userId) as { n: number }
   ).n;
   if (existing > 0 && !replaceExisting) {
     return { ok: false, error: "This account already has progress. Confirm replacement to continue." };
@@ -120,6 +178,7 @@ export function importProfileBackup(
 
     for (const custom of data.customQuestions || []) {
       const id = custom.id || `custom-${newId()}`;
+      database.prepare("DELETE FROM custom_images WHERE user_id = ? AND question_id = ?").run(userId, id);
       const images = Array.isArray(custom.images) ? custom.images.slice(0, 4) : [];
       const storedImages: Array<{ src: string; alt: string; caption: string }> = [];
       fs.mkdirSync(path.join(uploadDir(), userId), { recursive: true });
@@ -132,7 +191,7 @@ export function importProfileBackup(
             continue;
           }
           const fileId = newId();
-          const filePath = path.join(uploadDir(), userId, `${fileId}${EXT[decoded.mime]}`);
+          const filePath = path.join(uploadDir(), userId, `${fileId}${IMAGE_EXT[decoded.mime]}`);
           fs.writeFileSync(filePath, decoded.bytes);
           database
             .prepare(
@@ -160,10 +219,18 @@ export function importProfileBackup(
             id, user_id, source, source_url, po_subspecialty_id, po_chapter, fields_json, tags_json,
             stem, images_json, related_disease, explanation_status, topic_url, created_at
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
-          ON CONFLICT(id) DO UPDATE SET
+          ON CONFLICT(user_id, id) DO UPDATE SET
             stem = excluded.stem,
             images_json = excluded.images_json,
-            po_chapter = excluded.po_chapter`,
+            po_chapter = excluded.po_chapter,
+            fields_json = excluded.fields_json,
+            tags_json = excluded.tags_json,
+            source = excluded.source,
+            source_url = excluded.source_url,
+            po_subspecialty_id = excluded.po_subspecialty_id,
+            related_disease = excluded.related_disease,
+            explanation_status = excluded.explanation_status
+          WHERE custom_questions.user_id = excluded.user_id`,
         )
         .run(
           id,
@@ -180,13 +247,13 @@ export function importProfileBackup(
           custom.explanation_status || "complete",
           Date.now(),
         );
-      database.prepare("DELETE FROM custom_options WHERE question_id = ?").run(id);
+      database.prepare("DELETE FROM custom_options WHERE user_id = ? AND question_id = ?").run(userId, id);
       (custom.options || []).forEach((option, index) => {
         database
           .prepare(
-            "INSERT INTO custom_options (question_id, option_key, text, is_correct, explanation, position) VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO custom_options (user_id, question_id, option_key, text, is_correct, explanation, position) VALUES (?, ?, ?, ?, ?, ?, ?)",
           )
-          .run(id, option.key, option.text, option.correct ? 1 : 0, option.explanation || "", index);
+          .run(userId, id, option.key, option.text, option.correct ? 1 : 0, option.explanation || "", index);
       });
       counts.customQuestions += 1;
     }
@@ -203,7 +270,7 @@ export function importProfileBackup(
           userId,
           attempt.questionId,
           attempt.selectedKey || null,
-          attempt.correct ? 1 : 0,
+          gradedCorrect(database, userId, attempt.questionId, attempt.selectedKey),
           attempt.mode || "practice",
           attempt.ts || Date.now(),
         );
@@ -271,20 +338,72 @@ export function exportProgress(userId: string, db?: Database.Database) {
   const examSessions = database
     .prepare("SELECT total, correct, pct, question_ids_json, created_at AS ts FROM exam_sessions WHERE user_id = ?")
     .all(userId) as Array<{ total: number; correct: number; pct: number; question_ids_json: string; ts: number }>;
-  const customQuestions = database.prepare("SELECT * FROM custom_questions WHERE user_id = ?").all(userId);
+  const customRows = database.prepare("SELECT * FROM custom_questions WHERE user_id = ?").all(userId) as Array<{
+    id: string;
+    source: string | null;
+    source_url: string | null;
+    po_subspecialty_id: number | null;
+    po_chapter: string | null;
+    fields_json: string;
+    tags_json: string;
+    stem: string;
+    images_json: string;
+    related_disease: string | null;
+    explanation_status: string | null;
+  }>;
+  const customQuestions = customRows.map((row) => {
+    const options = database
+      .prepare(
+        "SELECT option_key AS key, text, is_correct, explanation FROM custom_options WHERE user_id = ? AND question_id = ? ORDER BY position ASC",
+      )
+      .all(userId, row.id) as Array<{ key: string; text: string; is_correct: number; explanation: string | null }>;
+    return {
+      id: row.id,
+      source: row.source || "custom",
+      source_url: row.source_url,
+      po_subspecialty_id: row.po_subspecialty_id ?? undefined,
+      po_chapter: row.po_chapter || undefined,
+      fields: JSON.parse(row.fields_json || "[]") as string[],
+      tags: JSON.parse(row.tags_json || "[]") as string[],
+      stem: row.stem,
+      images: exportCustomImages(database, userId, row.id, row.images_json),
+      related_disease: row.related_disease,
+      explanation_status: row.explanation_status || "complete",
+      options: options.map((option) => ({
+        key: option.key,
+        text: option.text,
+        correct: option.is_correct === 1,
+        explanation: option.explanation || "",
+      })),
+    };
+  });
+  const withProfile = <T extends object>(rows: T[]) => rows.map((row) => ({ ...row, profileId: EXPORT_PROFILE_ID }));
   return {
     version: 1,
     exportedAt: new Date().toISOString(),
-    attempts,
-    bookmarks,
-    leitner,
-    examSessions: examSessions.map((row) => ({
-      total: row.total,
-      correct: row.correct,
-      pct: row.pct,
-      questionIds: JSON.parse(row.question_ids_json),
-      ts: row.ts,
-    })),
+    profiles: [{ id: EXPORT_PROFILE_ID, name: "Account" }],
+    attempts: withProfile(
+      (attempts as Array<{ questionId: string; selectedKey: string | null; correct: number; mode: string; ts: number }>).map(
+        (row) => ({
+          questionId: row.questionId,
+          selectedKey: row.selectedKey,
+          correct: row.correct === 1,
+          mode: row.mode,
+          ts: row.ts,
+        }),
+      ),
+    ),
+    bookmarks: withProfile(bookmarks as object[]),
+    leitner: withProfile(leitner as object[]),
+    examSessions: withProfile(
+      examSessions.map((row) => ({
+        total: row.total,
+        correct: row.correct,
+        pct: row.pct,
+        questionIds: JSON.parse(row.question_ids_json) as string[],
+        ts: row.ts,
+      })),
+    ),
     customQuestions,
   };
 }

@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { fieldForSlug, getDisease, loadDiseases, loadTags, renderDiseaseHtml, tagLabel } from "@/lib/notebook";
 import { DiseaseCard } from "@/components/DiseaseCard";
+import { DiseaseToc } from "@/components/DiseaseToc";
 import { relatedQuestions } from "@/lib/questions";
 import { getDb } from "@/db/client";
 
@@ -26,7 +27,7 @@ export default async function DiseasePage({ params }: { params: Promise<{ slug: 
     questions = [];
   }
   const gallery = disease.images.length ? (
-    <section className="gallery-block">
+    <section className="gallery-block" id="histology" data-toc-label="Histology">
       <h2>Histology</h2>
       <div className={`gallery${disease.images.length === 1 ? " gallery-single" : ""}`}>
         {disease.images.map((image) => (
@@ -82,7 +83,7 @@ export default async function DiseasePage({ params }: { params: Promise<{ slug: 
       <div className="wrap disease-layout">
         <div className="disease-main">
           {disease.quickFacts.length ? (
-            <aside className="quick-facts">
+            <aside className="quick-facts" id="quick-facts" data-toc-label="Quick facts">
               <h2>Quick facts</h2>
               <dl>
                 {disease.quickFacts.map((fact) => (
@@ -141,6 +142,7 @@ export default async function DiseasePage({ params }: { params: Promise<{ slug: 
             )}
           </section>
         </div>
+        <DiseaseToc />
       </div>
     </article>
   );

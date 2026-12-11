@@ -95,16 +95,17 @@ function parseCount(value: StartInput["count"]): number | null {
 
 function latestAttempts(db: Database.Database, userId: string): Map<string, { correct: boolean; selected: string | null; at: number }> {
   const rows = db
-    .prepare("SELECT question_id, correct, selected_key, created_at FROM attempts WHERE user_id = ? ORDER BY created_at ASC")
-    .all(userId) as Array<{ question_id: string; correct: number; selected_key: string | null; created_at: number }>;
-  const map = new Map<string, { correct: boolean; selected: string | null; at: number }>();
+    .prepare("SELECT question_id, correct, selected_key, created_at, rowid AS rid FROM attempts WHERE user_id = ? ORDER BY created_at ASC, rowid ASC")
+    .all(userId) as Array<{ question_id: string; correct: number; selected_key: string | null; created_at: number; rid: number }>;
+  const map = new Map<string, { correct: boolean; selected: string | null; at: number; rid: number }>();
   for (const row of rows) {
     const previous = map.get(row.question_id);
-    if (!previous || row.created_at >= previous.at) {
+    if (!previous || row.created_at > previous.at || (row.created_at === previous.at && row.rid >= previous.rid)) {
       map.set(row.question_id, {
         correct: row.correct === 1,
         selected: row.selected_key,
         at: row.created_at,
+        rid: row.rid,
       });
     }
   }
@@ -423,43 +424,45 @@ export function submitPractice(
   db?: Database.Database,
 ) {
   const database = dbOr(db);
-  const session = loadSession(database, userId, sessionId);
-  if (!session) return { ok: false as const, error: "Session not found.", status: 404 };
-  if (session.mode === "exam") return { ok: false as const, error: "Exam answers use the exam submit route.", status: 400 };
-  if (session.state.finished) return { ok: false as const, error: "This session is finished.", status: 409 };
-  if (!session.questionIds.includes(questionId)) {
-    return { ok: false as const, error: "Question is not in this session.", status: 400 };
-  }
-  if (session.state.reveals[questionId]) {
-    return { ok: false as const, error: "This answer has already been revealed.", status: 409 };
-  }
-  const question = getQuestionForUser(userId, questionId, database);
-  if (!question) return { ok: false as const, error: "Question not found.", status: 404 };
-  if (!question.options.some((option) => option.key === selectedKey)) {
-    return { ok: false as const, error: "That option is not part of this question.", status: 400 };
-  }
-  const graded = gradeQuestion(question, selectedKey);
-  recordAttempt(database, userId, questionId, selectedKey, graded.correct, session.mode);
-  if (session.mode === "leitner") updateLeitner(database, userId, question, graded.correct);
-  const explanations = explanationsForDisplay(question.options, selectedKey);
-  const reveal: Reveal = {
-    selectedKey,
-    correct: graded.correct,
-    correctKey: graded.correctKey,
-    explanations,
-  };
-  session.state.answers[questionId] = selectedKey;
-  session.state.reveals[questionId] = reveal;
-  saveState(database, sessionId, session.state);
-  return {
-    ok: true as const,
-    correct: graded.correct,
-    correctKey: graded.correctKey,
-    selectedKey,
-    explanations,
-    reading: readingFor(database, question, explanations),
-    openReadingPanel: shouldOpenReadingPanel(graded.correct, session.mode, false),
-  };
+  return database.transaction(() => {
+    const session = loadSession(database, userId, sessionId);
+    if (!session) return { ok: false as const, error: "Session not found.", status: 404 };
+    if (session.mode === "exam") return { ok: false as const, error: "Exam answers use the exam submit route.", status: 400 };
+    if (session.state.finished) return { ok: false as const, error: "This session is finished.", status: 409 };
+    if (!session.questionIds.includes(questionId)) {
+      return { ok: false as const, error: "Question is not in this session.", status: 400 };
+    }
+    if (session.state.reveals[questionId]) {
+      return { ok: false as const, error: "This answer has already been revealed.", status: 409 };
+    }
+    const question = getQuestionForUser(userId, questionId, database);
+    if (!question) return { ok: false as const, error: "Question not found.", status: 404 };
+    if (!question.options.some((option) => option.key === selectedKey)) {
+      return { ok: false as const, error: "That option is not part of this question.", status: 400 };
+    }
+    const graded = gradeQuestion(question, selectedKey);
+    recordAttempt(database, userId, questionId, selectedKey, graded.correct, session.mode);
+    if (session.mode === "leitner") updateLeitner(database, userId, question, graded.correct);
+    const explanations = explanationsForDisplay(question.options, selectedKey);
+    const reveal: Reveal = {
+      selectedKey,
+      correct: graded.correct,
+      correctKey: graded.correctKey,
+      explanations,
+    };
+    session.state.answers[questionId] = selectedKey;
+    session.state.reveals[questionId] = reveal;
+    saveState(database, sessionId, session.state);
+    return {
+      ok: true as const,
+      correct: graded.correct,
+      correctKey: graded.correctKey,
+      selectedKey,
+      explanations,
+      reading: readingFor(database, question, explanations),
+      openReadingPanel: shouldOpenReadingPanel(graded.correct, session.mode, false),
+    };
+  })();
 }
 
 export function submitExamAnswer(
@@ -493,51 +496,67 @@ export function submitExamAnswer(
 
 export function finishExam(userId: string, sessionId: string, db?: Database.Database) {
   const database = dbOr(db);
+  return database.transaction(() => {
+    const session = loadSession(database, userId, sessionId);
+    if (!session) return { ok: false as const, error: "Session not found.", status: 404 };
+    if (session.mode !== "exam") return { ok: false as const, error: "This session is not an exam.", status: 400 };
+    if (session.state.finished && session.state.examResult) {
+      return { ok: true as const, ...session.state.examResult };
+    }
+
+    const review: ExamResult["review"] = [];
+    let correctCount = 0;
+    for (const questionId of session.questionIds) {
+      const question = getQuestionForUser(userId, questionId, database);
+      if (!question) continue;
+      const selected = session.state.answers[questionId] || null;
+      const graded = gradeQuestion(question, selected);
+      if (graded.correct) correctCount += 1;
+      recordAttempt(database, userId, questionId, selected, graded.correct, "exam");
+      const explanations = explanationsForDisplay(question.options, selected);
+      session.state.reveals[questionId] = {
+        selectedKey: selected || "",
+        correct: graded.correct,
+        correctKey: graded.correctKey,
+        explanations,
+      };
+      review.push({
+        id: question.id,
+        stem: question.stem,
+        selected,
+        correct: graded.correct,
+        correctKey: graded.correctKey,
+        explanations,
+        reading: readingFor(database, question, explanations),
+      });
+    }
+    const total = session.questionIds.length;
+    const pct = total ? Math.round((correctCount / total) * 100) : 0;
+    const examResult: ExamResult = { total, correct: correctCount, pct, review };
+    session.state.finished = true;
+    session.state.examResult = examResult;
+    saveState(database, sessionId, session.state);
+    database
+      .prepare(
+        "INSERT INTO exam_sessions (id, user_id, total, correct, pct, question_ids_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(newId(), userId, total, correctCount, pct, JSON.stringify(session.questionIds), Date.now());
+    return { ok: true as const, ...examResult };
+  })();
+}
+
+export function endQuizSession(userId: string, sessionId: string, db?: Database.Database) {
+  const database = dbOr(db);
   const session = loadSession(database, userId, sessionId);
   if (!session) return { ok: false as const, error: "Session not found.", status: 404 };
-  if (session.mode !== "exam") return { ok: false as const, error: "This session is not an exam.", status: 400 };
-  if (session.state.finished && session.state.examResult) {
-    return { ok: true as const, ...session.state.examResult };
+  if (session.mode === "exam" && !session.state.finished) {
+    finishExam(userId, sessionId, database);
   }
-
-  const review: ExamResult["review"] = [];
-  let correctCount = 0;
-  for (const questionId of session.questionIds) {
-    const question = getQuestionForUser(userId, questionId, database);
-    if (!question) continue;
-    const selected = session.state.answers[questionId] || null;
-    const graded = gradeQuestion(question, selected);
-    if (graded.correct) correctCount += 1;
-    recordAttempt(database, userId, questionId, selected, graded.correct, "exam");
-    const explanations = explanationsForDisplay(question.options, selected);
-    session.state.reveals[questionId] = {
-      selectedKey: selected || "",
-      correct: graded.correct,
-      correctKey: graded.correctKey,
-      explanations,
-    };
-    review.push({
-      id: question.id,
-      stem: question.stem,
-      selected,
-      correct: graded.correct,
-      correctKey: graded.correctKey,
-      explanations,
-      reading: graded.correct ? readingFor(database, question, explanations) : readingFor(database, question, explanations),
-    });
-  }
-  const total = session.questionIds.length;
-  const pct = total ? Math.round((correctCount / total) * 100) : 0;
-  const examResult: ExamResult = { total, correct: correctCount, pct, review };
-  session.state.finished = true;
-  session.state.examResult = examResult;
-  saveState(database, sessionId, session.state);
-  database
-    .prepare(
-      "INSERT INTO exam_sessions (id, user_id, total, correct, pct, question_ids_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-    )
-    .run(newId(), userId, total, correctCount, pct, JSON.stringify(session.questionIds), Date.now());
-  return { ok: true as const, ...examResult };
+  const latest = loadSession(database, userId, sessionId);
+  if (!latest) return { ok: false as const, error: "Session not found.", status: 404 };
+  latest.state.finished = true;
+  saveState(database, sessionId, latest.state);
+  return { ok: true as const };
 }
 
 export function toggleBookmark(userId: string, questionId: string, db?: Database.Database): boolean {

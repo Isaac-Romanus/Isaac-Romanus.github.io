@@ -164,12 +164,27 @@ export function importQuestions(db?: Database.Database): ImportReport {
     if (counts.giLiver !== 917 || counts.breast !== 5 || counts.dermatopathology !== 5 || counts.hematopathology !== 5) {
       throw new Error("Import counts did not match the expected banks.");
     }
-    database.prepare("INSERT OR REPLACE INTO import_meta (key, value) VALUES ('ready', '1')").run();
     const topicUrls = (
       database
         .prepare("SELECT COUNT(*) AS n FROM questions WHERE bank_slug = 'gi-liver' AND topic_url IS NOT NULL")
         .get() as { n: number }
     ).n;
+    if (topicUrls !== 916) {
+      throw new Error(`Import expected 916 GI/liver topic URLs, found ${topicUrls}.`);
+    }
+    const missingTopic = database.prepare("SELECT topic_url FROM questions WHERE id = ?").get("po-1512834") as
+      | { topic_url: string | null }
+      | undefined;
+    if (!missingTopic || missingTopic.topic_url !== null) {
+      throw new Error("po-1512834 must keep an empty topic URL.");
+    }
+    const casePage = database.prepare("SELECT topic_url FROM questions WHERE id = ?").get("po-3499284") as
+      | { topic_url: string | null }
+      | undefined;
+    if (casePage?.topic_url !== "https://www.pathologyoutlines.com/caseofweek/case531.htm") {
+      throw new Error("po-3499284 must keep its case-of-the-week topic URL.");
+    }
+    database.prepare("INSERT OR REPLACE INTO import_meta (key, value) VALUES ('ready', '1')").run();
     return { ...counts, total, topicUrls, ready: true };
   });
 

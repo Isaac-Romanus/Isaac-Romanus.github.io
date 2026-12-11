@@ -1,5 +1,6 @@
 import { getDb, closeDb } from "../src/db/client";
 import { resetOwnerAccess } from "../src/lib/auth";
+import { writeRecoveryCode } from "../src/lib/recovery-file";
 
 async function main() {
   const password = process.env.OWNER_PASSWORD;
@@ -9,7 +10,8 @@ async function main() {
   }
   getDb();
   const result = await resetOwnerAccess(password);
-  console.log(`Owner access reset. New recovery code (shown once): ${result.recoveryCode}`);
+  const file = writeRecoveryCode(result.recoveryCode);
+  console.log(`Owner access reset. New recovery code written once to ${file}`);
   closeDb();
 }
 

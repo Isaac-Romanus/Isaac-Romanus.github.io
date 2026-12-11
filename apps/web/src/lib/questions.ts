@@ -56,17 +56,24 @@ function attachOptions(
   db: Database.Database,
   rows: QuestionRow[],
   custom: boolean,
+  userId?: string,
 ): LoadedQuestion[] {
   if (!rows.length) return [];
-  const table = custom ? "custom_options" : "question_options";
   const ids = rows.map((row) => row.id);
   const placeholders = ids.map(() => "?").join(",");
-  const options = db
-    .prepare(
-      `SELECT question_id, option_key, text, is_correct, explanation, position
-       FROM ${table} WHERE question_id IN (${placeholders}) ORDER BY position ASC`,
-    )
-    .all(...ids) as OptionRow[];
+  const options = custom
+    ? (db
+        .prepare(
+          `SELECT question_id, option_key, text, is_correct, explanation, position
+           FROM custom_options WHERE user_id = ? AND question_id IN (${placeholders}) ORDER BY position ASC`,
+        )
+        .all(userId || "", ...ids) as OptionRow[])
+    : (db
+        .prepare(
+          `SELECT question_id, option_key, text, is_correct, explanation, position
+           FROM question_options WHERE question_id IN (${placeholders}) ORDER BY position ASC`,
+        )
+        .all(...ids) as OptionRow[]);
   const byId = new Map<string, StoredOption[]>();
   for (const option of options) {
     const list = byId.get(option.question_id) || [];
@@ -139,7 +146,7 @@ export function loadCustomQuestions(
   const filtered = sids && sids.length
     ? rows.filter((row) => sids.includes(Number(row.po_subspecialty_id)))
     : rows;
-  return attachOptions(database, filtered, true);
+  return attachOptions(database, filtered, true, userId);
 }
 
 export function getQuestionForUser(
@@ -164,14 +171,25 @@ export function getQuestionForUser(
     )
     .get(questionId, userId) as QuestionRow | undefined;
   if (!custom) return null;
-  return attachOptions(database, [custom], true)[0] || null;
+  return attachOptions(database, [custom], true, userId)[0] || null;
+}
+
+export function displayImageSrc(src: string): string {
+  if (src.startsWith("http://www.jpgmonline.com/") || src.startsWith("http://jpgmonline.com/")) {
+    return `https://${src.slice("http://".length)}`;
+  }
+  return src;
 }
 
 export function publicQuestion(question: LoadedQuestion) {
   return {
     id: question.id,
     stem: question.stem,
-    images: question.images,
+    images: question.images.map((image) => ({
+      ...image,
+      src: displayImageSrc(image.src),
+      originalSrc: image.src,
+    })),
     chapter: question.chapter,
     sourceUrl: question.sourceUrl,
     relatedDisease: question.relatedDisease,

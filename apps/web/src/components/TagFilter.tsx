@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 export function TagFilter({
   tags,
@@ -11,6 +11,11 @@ export function TagFilter({
 }) {
   const [active, setActive] = useState("all");
   const items = useMemo(() => tags, [tags]);
+
+  useEffect(() => {
+    const tag = new URLSearchParams(window.location.search).get("tag");
+    if (tag) setActive(tag.trim().toLowerCase());
+  }, []);
 
   return (
     <div>

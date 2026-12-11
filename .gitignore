@@ -16,3 +16,9 @@ apps/web/node_modules/
 apps/web/.next/
 apps/web/data/
 apps/web/*.tsbuildinfo
+.env
+.env.*
+apps/web/.env
+apps/web/.env.*
+apps/web/data/backups/
+**/owner-recovery-code.txt

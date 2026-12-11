@@ -121,7 +121,8 @@ function renderIncludes(markdown: string, disease: Disease): string {
         note: "Note",
       };
       const title = titles[kind] || "Pearl";
-      return `\n\n<aside class="callout callout-${escapeHtml(kind)}" role="note"><p class="callout-title">${title}</p><div class="callout-body">${body}</div></aside>\n\n`;
+      const rendered = marked.parseInline(escapeHtml(body), { async: false }) as string;
+      return `\n\n<aside class="callout callout-${escapeHtml(kind)}" role="note"><p class="callout-title">${title}</p><div class="callout-body">${rendered}</div></aside>\n\n`;
     },
   );
   text = text.replace(/\{%\s*include\s+ihc-table\.html\s+rows=page\.ihc\s*%\}/g, () => {

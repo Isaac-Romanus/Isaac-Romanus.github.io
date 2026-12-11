@@ -193,6 +193,12 @@ h1, h2, h3 { font-family: var(--font-serif); line-height: 1.2; }
 .tag-filter.is-active { background: var(--brand); color: #fff; border-color: var(--brand); }
 
 .disease-layout { display: grid; grid-template-columns: minmax(0, 1fr) 200px; gap: 28px; }
+.disease-toc { position: sticky; top: 16px; align-self: start; }
+.disease-body h2, #quick-facts, #histology { scroll-margin-top: 96px; }
+.disease-toc a { display: block; padding: 4px 0; color: var(--ink); }
+.toc-title { font-weight: 700; margin: 0 0 8px; }
+.search-snippet { color: var(--muted); font-size: 0.85rem; margin-top: 2px; }
+.qb-image-error { margin: 0; padding: 12px; }
 .quick-facts { background: var(--surface); border-radius: var(--radius); padding: 16px; border: 1px solid var(--line); margin-bottom: 20px; }
 .qf-row { display: grid; grid-template-columns: 140px 1fr; gap: 8px; }
 .qf-row dt { color: var(--muted); }
@@ -312,6 +318,8 @@ th, td { border-bottom: 1px solid var(--line); text-align: left; padding: 8px; v
 
 @media (max-width: 800px) {
   .disease-layout { grid-template-columns: 1fr; }
+  .disease-toc { order: -1; position: static; }
+  .disease-body h2, #quick-facts, #histology { scroll-margin-top: 210px; }
   .header-inner { flex-wrap: wrap; padding-top: 8px; padding-bottom: 8px; }
   .reading-panel { width: 100%; }
   .site-nav { width: 100%; }

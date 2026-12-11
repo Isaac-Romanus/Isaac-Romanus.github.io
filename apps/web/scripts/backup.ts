@@ -10,6 +10,13 @@ async function main() {
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const target = path.join(dir, `notebook-${stamp}.sqlite`);
   await db.backup(target);
+  fs.chmodSync(target, 0o600);
+  const check = new (await import("better-sqlite3")).default(target, { readonly: true, fileMustExist: true });
+  try {
+    check.prepare("SELECT COUNT(*) AS n FROM sqlite_master").get();
+  } finally {
+    check.close();
+  }
   const files = fs
     .readdirSync(dir)
     .filter((name) => name.endsWith(".sqlite"))

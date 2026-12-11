@@ -22,7 +22,7 @@ export async function GET(_request: Request, context: { params: Promise<{ path: 
   if (relative.includes("..")) return new Response("Not found", { status: 404 });
   const root = path.resolve(repoRoot(), "assets/images");
   const full = path.resolve(root, relative);
-  if (!full.startsWith(root) || !fs.existsSync(full) || !fs.statSync(full).isFile()) {
+  if ((full !== root && !full.startsWith(root + path.sep)) || !fs.existsSync(full) || !fs.statSync(full).isFile()) {
     return new Response("Not found", { status: 404 });
   }
   const type = TYPES[path.extname(full).toLowerCase()] || "application/octet-stream";

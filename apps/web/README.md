@@ -22,7 +22,7 @@ npm run dev
 
 Open http://localhost:3000/login/ and sign in with `OWNER_USERNAME` and `OWNER_PASSWORD`.
 
-The first boot creates the owner account when no owner exists, hashes the password with Argon2id, and prints one recovery code once. After that, unset `OWNER_PASSWORD` in any hosted environment. Do not reuse the old public passphrase from the Jekyll README.
+The first boot creates the owner account when no owner exists and hashes the password with Argon2id. It writes the recovery code once to `owner-recovery-code.txt` beside the database, with mode `0600`, and logs only that file path. After that, unset `OWNER_PASSWORD` in any hosted environment. Do not reuse the old public passphrase from the Jekyll README.
 
 Import reads committed JSON and the local GI CSV. It does not contact PathologyOutlines. Re-running import updates question text and topic URLs by id and leaves attempts in place.
 
@@ -41,7 +41,7 @@ npm run typecheck
 The domain is still undecided. Use `https://chosen-name.se` as the placeholder until Isaac chooses and registers a name.
 
 1. Confirm continued personal use of the stored question bank.
-2. Create one Fly.io machine in Stockholm (`arn`) with a volume mounted at `/data`. Keep the machine count at 1.
+2. Create one Fly.io machine in Stockholm (`arn`) with a volume mounted at `/data`. Keep the machine count at 1 with `fly scale count 1 --max-per-region 1`. Do not scale above one machine.
 3. Set `DATABASE_PATH=/data/notebook.sqlite`, `OWNER_USERNAME`, and `OWNER_PASSWORD`, then deploy. The release command runs migrations.
 4. Import question banks after the permission check.
 5. Export progress from the GitHub Pages dashboard while that site is still available.
@@ -60,7 +60,23 @@ cd apps/web
 npm run backup
 ```
 
-This copies the SQLite database into `backups/` beside the database file and keeps 7 copies. Backup files contain the question bank and study progress and should stay private.
+This copies the SQLite database into `backups/` beside the database file, checks that the copy opens, and keeps 7 copies. Backup files contain the question bank and study progress and should stay private.
+
+Until the app is deployed, run the same command locally whenever a copy is needed:
+
+```bash
+cd apps/web
+npm run backup
+npm run backup:restore-check
+```
+
+After launch, schedule a daily copy on the single machine without changing this repository's deploy state:
+
+```bash
+15 3 * * * /app/apps/web/scripts/backup-daily.sh
+```
+
+Once a week, download the newest file from the volume and run `npm run backup:restore-check` against a restored copy before relying on it. A restore trial belongs with the later cutover, not with this change.
 
 ## Owner reset
 
@@ -71,4 +87,4 @@ cd apps/web
 OWNER_PASSWORD="new-password-of-10+" npm run reset-owner
 ```
 
-This writes a new password hash and prints a new recovery code once. It cannot print the old password.
+This writes a new password hash and writes the new recovery code once to `owner-recovery-code.txt` beside the database. It cannot print the old password.

@@ -2,9 +2,10 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ReadingPanel, type ReadingContent } from "@/components/ReadingPanel";
+import { formatExamTime } from "@/lib/exam-time";
 
 type Option = { key: string; text: string };
-type ImageItem = { src: string; alt: string; caption: string; sourceUrl?: string };
+type ImageItem = { src: string; alt: string; caption: string; sourceUrl?: string; originalSrc?: string };
 type Reveal = {
   correct: boolean;
   correctKey: string;
@@ -67,6 +68,57 @@ function storageKey(): string {
   return `pn-quiz:${window.location.search}`;
 }
 
+function QuestionFigure({ image, index }: { image: ImageItem; index: number }) {
+  const original = image.originalSrc || image.src;
+  const [src, setSrc] = useState(image.src);
+  const [triedSource, setTriedSource] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  if (failed) {
+    return (
+      <figure className="qb-question-image figure is-broken">
+        <p className="qb-image-error">
+          Image unavailable.{" "}
+          <a href={original} target="_blank" rel="noopener noreferrer">
+            Open image link
+          </a>
+        </p>
+        {image.caption ? (
+          <figcaption>
+            <span className="fig-caption">{image.caption}</span>
+          </figcaption>
+        ) : null}
+      </figure>
+    );
+  }
+
+  return (
+    <figure className="qb-question-image figure">
+      <button type="button" className="figure-zoom" data-full={src} aria-label={`Open image ${index + 1} in zoom viewer`}>
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src={src}
+          alt={image.alt || image.caption || "Question image"}
+          referrerPolicy="no-referrer"
+          onError={() => {
+            if (!triedSource && image.sourceUrl && image.sourceUrl !== src) {
+              setTriedSource(true);
+              setSrc(image.sourceUrl);
+              return;
+            }
+            setFailed(true);
+          }}
+        />
+      </button>
+      {image.caption ? (
+        <figcaption>
+          <span className="fig-caption">{image.caption}</span>
+        </figcaption>
+      ) : null}
+    </figure>
+  );
+}
+
 export function QuizApp() {
   const [session, setSession] = useState<Session | null>(null);
   const [index, setIndex] = useState(0);
@@ -77,6 +129,7 @@ export function QuizApp() {
   const [panelContent, setPanelContent] = useState<ReadingContent | null>(null);
   const [announce, setAnnounce] = useState("");
   const [remaining, setRemaining] = useState<number | null>(null);
+  const [submitting, setSubmitting] = useState(false);
   const nextRef = useRef<HTMLButtonElement>(null);
   const openButtonRef = useRef<HTMLButtonElement>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
@@ -173,12 +226,35 @@ export function QuizApp() {
     applySession((await response.json()) as Session, false);
   }
 
+  async function endSession() {
+    if (session) {
+      sessionStorage.removeItem(storageKey());
+      await fetch(`/api/quiz/sessions/${session.id}/`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ end: true }),
+      });
+    }
+    window.location.href = "/questionbank/";
+  }
+
   async function submit() {
+    if (submitting) return;
     if (!session || !selected) {
       setError("Select an answer.");
       return;
     }
+    setSubmitting(true);
     setError("");
+    try {
+      await submitAnswer();
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function submitAnswer() {
+    if (!session || !selected) return;
     const question = session.questions[index];
     if (session.mode === "exam") {
       const response = await fetch("/api/quiz/exam/", {
@@ -314,7 +390,11 @@ export function QuizApp() {
           </details>
         ))}
         <p>
-          <a className="btn btn-secondary" href="/questionbank/">
+          <a
+            className="btn btn-secondary"
+            href="/questionbank/"
+            onClick={() => sessionStorage.removeItem(storageKey())}
+          >
             Back to question bank
           </a>
         </p>
@@ -341,7 +421,7 @@ export function QuizApp() {
         <div className="qb-quiz-tools">
           {remaining !== null && examMode ? (
             <span className={`qb-exam-timer${remaining <= 60000 ? " is-low" : ""}`} aria-live="polite">
-              {Math.floor(remaining / 60000)}:{String(Math.ceil((remaining % 60000) / 1000)).padStart(2, "0")}
+              {formatExamTime(remaining)}
             </span>
           ) : null}
           {!examMode ? (
@@ -349,9 +429,9 @@ export function QuizApp() {
               {question.flagged ? "Flagged" : "Flag"}
             </button>
           ) : null}
-          <a className="btn btn-ghost btn-sm" href="/questionbank/">
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => void endSession()}>
             End session
-          </a>
+          </button>
         </div>
       </header>
       <div className="qb-progress" aria-hidden="true">
@@ -368,25 +448,7 @@ export function QuizApp() {
         {question.images.length > 0 ? (
           <div className="qb-image-gallery">
             {question.images.map((image, imageIndex) => (
-              <figure key={`${question.id}-${imageIndex}`} className="qb-question-image figure">
-                <button type="button" className="figure-zoom" data-full={image.src} aria-label={`Open image ${imageIndex + 1} in zoom viewer`}>
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={image.src}
-                    alt={image.alt || image.caption || "Question image"}
-                    referrerPolicy="no-referrer"
-                    onError={(event) => {
-                      const figure = event.currentTarget.closest("figure");
-                      figure?.classList.add("is-broken");
-                    }}
-                  />
-                </button>
-                {image.caption ? (
-                  <figcaption>
-                    <span className="fig-caption">{image.caption}</span>
-                  </figcaption>
-                ) : null}
-              </figure>
+              <QuestionFigure key={`${question.id}-${imageIndex}`} image={image} index={imageIndex} />
             ))}
           </div>
         ) : null}
@@ -430,7 +492,7 @@ export function QuizApp() {
               Previous
             </button>
             {(!reveal || examMode) && (
-              <button type="submit" className="btn btn-primary">
+              <button type="submit" className="btn btn-primary" disabled={submitting}>
                 {examMode ? "Save answer" : "Submit answer"}
               </button>
             )}
@@ -440,7 +502,7 @@ export function QuizApp() {
                 type="button"
                 className="btn btn-secondary"
                 onClick={() => {
-                  if (index >= total - 1) window.location.href = "/questionbank/";
+                  if (index >= total - 1) void endSession();
                   else go(index + 1);
                 }}
               >
