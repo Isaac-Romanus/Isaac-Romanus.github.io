@@ -102,6 +102,41 @@ function gradedCorrect(
   return selectedKey && correctKey && selectedKey === correctKey ? 1 : 0;
 }
 
+function imageFilesForUser(database: Database.Database, userId: string, questionId?: string): string[] {
+  const rows = questionId
+    ? (database
+        .prepare("SELECT file_path FROM custom_images WHERE user_id = ? AND question_id = ?")
+        .all(userId, questionId) as Array<{ file_path: string }>)
+    : (database.prepare("SELECT file_path FROM custom_images WHERE user_id = ?").all(userId) as Array<{ file_path: string }>);
+  return rows.map((row) => row.file_path).filter(Boolean);
+}
+
+function removeUserUploadFiles(userId: string): void {
+  const root = path.resolve(uploadDir(), userId);
+  if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) return;
+  for (const name of fs.readdirSync(root)) {
+    const full = path.join(root, name);
+    if (fs.statSync(full).isFile()) fs.unlinkSync(full);
+  }
+}
+
+function removeImageFiles(userId: string, files: string[]): void {
+  const root = path.resolve(uploadDir(), userId);
+  for (const file of files) {
+    const full = path.resolve(file);
+    if (full !== root && !full.startsWith(root + path.sep)) continue;
+    if (fs.existsSync(full) && fs.statSync(full).isFile()) fs.unlinkSync(full);
+  }
+}
+
+function deleteCustomQuestion(database: Database.Database, userId: string, questionId: string): string[] {
+  const files = imageFilesForUser(database, userId, questionId);
+  database.prepare("DELETE FROM custom_images WHERE user_id = ? AND question_id = ?").run(userId, questionId);
+  database.prepare("DELETE FROM custom_options WHERE user_id = ? AND question_id = ?").run(userId, questionId);
+  database.prepare("DELETE FROM custom_questions WHERE user_id = ? AND id = ?").run(userId, questionId);
+  return files;
+}
+
 function exportCustomImages(
   database: Database.Database,
   userId: string,
@@ -166,6 +201,7 @@ export function importProfileBackup(
   }
 
   const skippedImages: string[] = [];
+  const removedFiles: string[] = [];
   const counts = { attempts: 0, bookmarks: 0, leitner: 0, examSessions: 0, customQuestions: 0 };
 
   const run = database.transaction(() => {
@@ -174,10 +210,17 @@ export function importProfileBackup(
       database.prepare("DELETE FROM bookmarks WHERE user_id = ?").run(userId);
       database.prepare("DELETE FROM leitner WHERE user_id = ?").run(userId);
       database.prepare("DELETE FROM exam_sessions WHERE user_id = ?").run(userId);
+      const keep = new Set((data.customQuestions || []).map((question) => question.id).filter((id): id is string => Boolean(id)));
+      const existingQuestions = database.prepare("SELECT id FROM custom_questions WHERE user_id = ?").all(userId) as Array<{ id: string }>;
+      for (const row of existingQuestions) {
+        if (keep.has(row.id)) continue;
+        removedFiles.push(...deleteCustomQuestion(database, userId, row.id));
+      }
     }
 
     for (const custom of data.customQuestions || []) {
       const id = custom.id || `custom-${newId()}`;
+      removedFiles.push(...imageFilesForUser(database, userId, id));
       database.prepare("DELETE FROM custom_images WHERE user_id = ? AND question_id = ?").run(userId, id);
       const images = Array.isArray(custom.images) ? custom.images.slice(0, 4) : [];
       const storedImages: Array<{ src: string; alt: string; caption: string }> = [];
@@ -321,6 +364,7 @@ export function importProfileBackup(
   });
 
   run();
+  removeImageFiles(userId, removedFiles);
   return { ok: true, imported: counts, skippedImages };
 }
 
@@ -410,9 +454,18 @@ export function exportProgress(userId: string, db?: Database.Database) {
 
 export function deleteProgress(userId: string, db?: Database.Database): void {
   const database = db || getDb();
-  database.prepare("DELETE FROM attempts WHERE user_id = ?").run(userId);
-  database.prepare("DELETE FROM bookmarks WHERE user_id = ?").run(userId);
-  database.prepare("DELETE FROM leitner WHERE user_id = ?").run(userId);
-  database.prepare("DELETE FROM exam_sessions WHERE user_id = ?").run(userId);
-  database.prepare("DELETE FROM quiz_sessions WHERE user_id = ?").run(userId);
+  const files = imageFilesForUser(database, userId);
+  const remove = database.transaction(() => {
+    database.prepare("DELETE FROM attempts WHERE user_id = ?").run(userId);
+    database.prepare("DELETE FROM bookmarks WHERE user_id = ?").run(userId);
+    database.prepare("DELETE FROM leitner WHERE user_id = ?").run(userId);
+    database.prepare("DELETE FROM exam_sessions WHERE user_id = ?").run(userId);
+    database.prepare("DELETE FROM quiz_sessions WHERE user_id = ?").run(userId);
+    database.prepare("DELETE FROM custom_images WHERE user_id = ?").run(userId);
+    database.prepare("DELETE FROM custom_options WHERE user_id = ?").run(userId);
+    database.prepare("DELETE FROM custom_questions WHERE user_id = ?").run(userId);
+  });
+  remove();
+  removeImageFiles(userId, files);
+  removeUserUploadFiles(userId);
 }

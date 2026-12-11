@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ReadingPanel, type ReadingContent } from "@/components/ReadingPanel";
 import { formatExamTime } from "@/lib/exam-time";
+import { currentNavigationType, leftMarkerKey, shouldResumeSavedSession } from "@/lib/quiz-resume";
 
 type Option = { key: string; text: string };
 type ImageItem = { src: string; alt: string; caption: string; sourceUrl?: string; originalSrc?: string };
@@ -67,6 +68,8 @@ function modeLabel(mode: string): string {
 function storageKey(): string {
   return `pn-quiz:${window.location.search}`;
 }
+
+let activeQuizSearch: string | null = null;
 
 function QuestionFigure({ image, index }: { image: ImageItem; index: number }) {
   const original = image.originalSrc || image.src;
@@ -171,6 +174,8 @@ export function QuizApp() {
       qid: params.get("qid"),
     };
     const existing = sessionStorage.getItem(storageKey());
+    const leftQuiz = sessionStorage.getItem(leftMarkerKey(window.location.search)) === "1";
+    const navigationType = currentNavigationType();
     const resume = existing
       ? fetch(`/api/quiz/sessions/${existing}/`).then(async (response) => {
           if (!response.ok) return null;
@@ -180,7 +185,9 @@ export function QuizApp() {
 
     resume
       .then(async (saved) => {
-        if (saved && !saved.finished) return saved;
+        if (saved && shouldResumeSavedSession(saved, navigationType, leftQuiz)) return saved;
+        sessionStorage.removeItem(storageKey());
+        sessionStorage.removeItem(leftMarkerKey(window.location.search));
         const response = await fetch("/api/quiz/sessions/", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -196,11 +203,36 @@ export function QuizApp() {
         return created;
       })
       .then((data) => {
-        if (data) applySession(data, Boolean(data.questions[data.index]?.reveal?.openReadingPanel));
+        if (data) {
+          applySession(
+            data,
+            Boolean(!data.finished && data.questions[data.index]?.reveal?.openReadingPanel),
+          );
+        }
       })
       .catch((err: Error) => setError(err.message))
       .finally(() => setLoading(false));
   }, [applySession]);
+
+  useEffect(() => {
+    const search = window.location.search;
+    activeQuizSearch = search;
+    let unloading = false;
+    const onHide = () => {
+      unloading = true;
+    };
+    window.addEventListener("pagehide", onHide);
+    return () => {
+      window.removeEventListener("pagehide", onHide);
+      if (unloading) return;
+      if (activeQuizSearch === search) activeQuizSearch = null;
+      window.setTimeout(() => {
+        if (activeQuizSearch === search) return;
+        sessionStorage.setItem(leftMarkerKey(search), "1");
+        sessionStorage.removeItem(`pn-quiz:${search}`);
+      }, 0);
+    };
+  }, []);
 
   useEffect(() => {
     if (remaining === null || !session || session.mode !== "exam" || session.finished) return;
